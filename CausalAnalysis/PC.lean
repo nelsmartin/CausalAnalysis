@@ -247,6 +247,291 @@ def propagateAux : ℕ → CPDAG V → CPDAG V
 def propagate (G : CPDAG V) : CPDAG V :=
   propagateAux G.edges.card G
 
+/-! ### Termination of `propagate`
+
+Every Meek rule only `orient`s edges (each rule calls `CPDAG.orient`, which
+`Finset.erase`s the reverse pair), so `(meekRound G).edges ⊆ G.edges`. A
+non-trivial round therefore strictly decreases `edges.card`, and the fuel
+`G.edges.card` is enough for `propagateAux` to reach a fixed point. -/
+
+omit [DecidableEq V] in
+private lemma foldl_edges_subset {α : Type*} {step : CPDAG V → α → CPDAG V}
+    (h : ∀ G a, (step G a).edges ⊆ G.edges) (G : CPDAG V) (l : List α) :
+    (l.foldl step G).edges ⊆ G.edges := by
+  induction l generalizing G with
+  | nil => exact Finset.Subset.refl _
+  | cons a l ih => exact (ih (step G a)).trans (h G a)
+
+lemma orient_edges_subset (G : CPDAG V) (a b : V) :
+    (G.orient a b).edges ⊆ G.edges :=
+  Finset.erase_subset _ _
+
+theorem applyMeek1_edges_subset (G₀ : CPDAG V) :
+    (applyMeek1 G₀).edges ⊆ G₀.edges := by
+  unfold applyMeek1
+  apply foldl_edges_subset
+  intro G a
+  apply foldl_edges_subset
+  intro G b
+  split
+  · apply foldl_edges_subset
+    intro G c
+    split
+    · exact orient_edges_subset _ _ _
+    · exact Finset.Subset.refl _
+  · exact Finset.Subset.refl _
+
+theorem applyMeek2_edges_subset (G₀ : CPDAG V) :
+    (applyMeek2 G₀).edges ⊆ G₀.edges := by
+  unfold applyMeek2
+  apply foldl_edges_subset
+  intro G a
+  apply foldl_edges_subset
+  intro G b
+  split
+  · apply foldl_edges_subset
+    intro G c
+    split
+    · exact orient_edges_subset _ _ _
+    · exact Finset.Subset.refl _
+  · exact Finset.Subset.refl _
+
+theorem applyMeek3_edges_subset (G₀ : CPDAG V) :
+    (applyMeek3 G₀).edges ⊆ G₀.edges := by
+  unfold applyMeek3
+  apply foldl_edges_subset
+  intro G a
+  apply foldl_edges_subset
+  intro G b
+  dsimp only
+  split
+  · split
+    · exact orient_edges_subset _ _ _
+    · exact Finset.Subset.refl _
+  · exact Finset.Subset.refl _
+
+theorem applyMeek4_edges_subset (G₀ : CPDAG V) :
+    (applyMeek4 G₀).edges ⊆ G₀.edges := by
+  unfold applyMeek4
+  apply foldl_edges_subset
+  intro G a
+  apply foldl_edges_subset
+  intro G b
+  dsimp only
+  split
+  · split
+    · exact orient_edges_subset _ _ _
+    · exact Finset.Subset.refl _
+  · exact Finset.Subset.refl _
+
+theorem meekRound_edges_subset (G : CPDAG V) :
+    (meekRound G).edges ⊆ G.edges := by
+  unfold meekRound
+  exact (applyMeek4_edges_subset _).trans
+    ((applyMeek3_edges_subset _).trans
+      ((applyMeek2_edges_subset _).trans (applyMeek1_edges_subset _)))
+
+private lemma propagateAux_zero (G : CPDAG V) : propagateAux 0 G = G := rfl
+
+private lemma propagateAux_succ (n : ℕ) (G : CPDAG V) :
+    propagateAux (n + 1) G =
+      if (meekRound G).edges = G.edges then G
+      else propagateAux n (meekRound G) := rfl
+
+/-- `propagateAux` returns a fixed point of `meekRound` (edge-wise) as long as
+the fuel is at least the initial edge count: each non-trivial round strictly
+drops `edges.card`, so `G.edges.card` rounds always suffice. -/
+theorem propagateAux_fixed (G : CPDAG V) (n : ℕ) (hn : G.edges.card ≤ n) :
+    (meekRound (propagateAux n G)).edges = (propagateAux n G).edges := by
+  induction n generalizing G with
+  | zero =>
+    rw [propagateAux_zero]
+    have hempty : G.edges = ∅ :=
+      Finset.card_eq_zero.mp (Nat.le_zero.mp hn)
+    have hmrEmpty : (meekRound G).edges = ∅ := by
+      apply Finset.subset_empty.mp
+      rw [← hempty]
+      exact meekRound_edges_subset G
+    rw [hmrEmpty, hempty]
+  | succ n ih =>
+    by_cases h : (meekRound G).edges = G.edges
+    · have hstep : propagateAux (n + 1) G = G := by
+        rw [propagateAux_succ, if_pos h]
+      rw [hstep]; exact h
+    · have hstep : propagateAux (n + 1) G = propagateAux n (meekRound G) := by
+        rw [propagateAux_succ, if_neg h]
+      rw [hstep]
+      have hssub : (meekRound G).edges ⊂ G.edges :=
+        lt_of_le_of_ne (meekRound_edges_subset G) h
+      have hcard := Finset.card_lt_card hssub
+      exact ih (meekRound G) (by omega)
+
+/-- The output of `propagate` is a fixed point of `meekRound`: applying any
+of Meek's four rules again would not change the edge set. -/
+theorem propagate_fixed (G : CPDAG V) :
+    (meekRound (propagate G)).edges = (propagate G).edges :=
+  propagateAux_fixed G G.edges.card le_rfl
+
+/-! ### Skeleton invariance under `propagate`
+
+Each Meek rule calls `CPDAG.orient` only after checking that the targeted
+edge is undirected. Since `orient x y` erases `(y, x)` but leaves `(x, y)`,
+the underlying adjacency survives. Hence `propagate` preserves `Adj` for
+distinct pairs: phases 2 and 3 of PC only change *which* edges are
+directed, not which pairs are adjacent. -/
+
+lemma orient_adj_iff_of_undirected {G : CPDAG V} {x y : V}
+    (hxy : G.IsUndirected x y) {a b : V} (hab : a ≠ b) :
+    (G.orient x y).Adj a b ↔ G.Adj a b := by
+  obtain ⟨hxy_mem, _⟩ := hxy
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · rcases h with h | h
+    · exact Or.inl (Finset.mem_of_mem_erase h)
+    · exact Or.inr (Finset.mem_of_mem_erase h)
+  · rcases h with h | h
+    · by_cases heq : (a, b) = (y, x)
+      · rw [Prod.mk.injEq] at heq
+        obtain ⟨rfl, rfl⟩ := heq
+        refine Or.inr (Finset.mem_erase.mpr ⟨?_, hxy_mem⟩)
+        intro habs
+        exact hab (Prod.mk.inj habs).2
+      · exact Or.inl (Finset.mem_erase.mpr ⟨heq, h⟩)
+    · by_cases heq : (b, a) = (y, x)
+      · rw [Prod.mk.injEq] at heq
+        obtain ⟨rfl, rfl⟩ := heq
+        refine Or.inl (Finset.mem_erase.mpr ⟨?_, hxy_mem⟩)
+        intro habs
+        exact hab (Prod.mk.inj habs).1
+      · exact Or.inr (Finset.mem_erase.mpr ⟨heq, h⟩)
+
+omit [DecidableEq V] in
+private lemma foldl_adj_iff {α : Type*} {step : CPDAG V → α → CPDAG V}
+    {a b : V} (hab : a ≠ b)
+    (h : ∀ G x a b, a ≠ b → ((step G x).Adj a b ↔ G.Adj a b))
+    (G : CPDAG V) (l : List α) :
+    (l.foldl step G).Adj a b ↔ G.Adj a b := by
+  induction l generalizing G with
+  | nil => exact Iff.rfl
+  | cons x l ih =>
+    change (l.foldl step (step G x)).Adj a b ↔ G.Adj a b
+    exact (ih (step G x)).trans (h G x a b hab)
+
+theorem applyMeek1_adj_iff (G₀ : CPDAG V) {a b : V} (hab : a ≠ b) :
+    (applyMeek1 G₀).Adj a b ↔ G₀.Adj a b := by
+  unfold applyMeek1
+  apply foldl_adj_iff hab
+  intro G x a' b' hab'
+  apply foldl_adj_iff hab'
+  intro G y a'' b'' hab''
+  split
+  · apply foldl_adj_iff hab''
+    intro G z a''' b''' hab'''
+    split
+    next hcond => exact orient_adj_iff_of_undirected hcond.2.2.1 hab'''
+    next => exact Iff.rfl
+  · exact Iff.rfl
+
+theorem applyMeek2_adj_iff (G₀ : CPDAG V) {a b : V} (hab : a ≠ b) :
+    (applyMeek2 G₀).Adj a b ↔ G₀.Adj a b := by
+  unfold applyMeek2
+  apply foldl_adj_iff hab
+  intro G x a' b' hab'
+  apply foldl_adj_iff hab'
+  intro G y a'' b'' hab''
+  split
+  · apply foldl_adj_iff hab''
+    intro G z a''' b''' hab'''
+    split
+    next hcond => exact orient_adj_iff_of_undirected hcond.2 hab'''
+    next => exact Iff.rfl
+  · exact Iff.rfl
+
+theorem applyMeek3_adj_iff (G₀ : CPDAG V) {a b : V} (hab : a ≠ b) :
+    (applyMeek3 G₀).Adj a b ↔ G₀.Adj a b := by
+  unfold applyMeek3
+  apply foldl_adj_iff hab
+  intro G x a' b' hab'
+  apply foldl_adj_iff hab'
+  intro G y a'' b'' hab''
+  dsimp only
+  split
+  next hund =>
+    split
+    · exact orient_adj_iff_of_undirected hund hab''
+    · exact Iff.rfl
+  · exact Iff.rfl
+
+theorem applyMeek4_adj_iff (G₀ : CPDAG V) {a b : V} (hab : a ≠ b) :
+    (applyMeek4 G₀).Adj a b ↔ G₀.Adj a b := by
+  unfold applyMeek4
+  apply foldl_adj_iff hab
+  intro G x a' b' hab'
+  apply foldl_adj_iff hab'
+  intro G y a'' b'' hab''
+  dsimp only
+  split
+  next hund =>
+    split
+    · exact orient_adj_iff_of_undirected hund hab''
+    · exact Iff.rfl
+  · exact Iff.rfl
+
+theorem meekRound_adj_iff (G : CPDAG V) {a b : V} (hab : a ≠ b) :
+    (meekRound G).Adj a b ↔ G.Adj a b := by
+  unfold meekRound
+  rw [applyMeek4_adj_iff _ hab, applyMeek3_adj_iff _ hab,
+      applyMeek2_adj_iff _ hab, applyMeek1_adj_iff _ hab]
+
+theorem propagateAux_adj_iff (G : CPDAG V) (n : ℕ) {a b : V} (hab : a ≠ b) :
+    (propagateAux n G).Adj a b ↔ G.Adj a b := by
+  induction n generalizing G with
+  | zero => exact Iff.rfl
+  | succ n ih =>
+    by_cases h : (meekRound G).edges = G.edges
+    · rw [show propagateAux (n + 1) G = G by
+        rw [propagateAux_succ, if_pos h]]
+    · rw [show propagateAux (n + 1) G = propagateAux n (meekRound G) by
+        rw [propagateAux_succ, if_neg h]]
+      rw [ih (meekRound G), meekRound_adj_iff G hab]
+
+/-- Skeleton invariance: `propagate` preserves the underlying adjacency
+relation. Phases 2 and 3 of PC only convert undirected edges to directed
+ones; they never add or remove unordered edges between distinct vertices. -/
+theorem propagate_adj_iff (G : CPDAG V) {a b : V} (hab : a ≠ b) :
+    (propagate G).Adj a b ↔ G.Adj a b :=
+  propagateAux_adj_iff G G.edges.card hab
+
+/-! ### Adjacency-monotonicity of `orientVStructures`
+
+The v-structure phase calls `CPDAG.orient` (twice per fired triple) and
+nothing else, so `(orientVStructures G sep).edges ⊆ G.edges`. Adjacency
+therefore *monotonically decreases* through phase 2. Unlike `propagate`,
+only the forward implication holds: under an inconsistent oracle, the
+algorithm can orient `a → b` in one outer iteration and `b → a` in
+another, destroying the adjacency. Combined with `propagate_adj_iff`,
+this yields the architectural statement that every adjacency in
+`PC.run`'s output was already present after the skeleton phase. -/
+
+theorem orientVStructures_edges_subset (G : CPDAG V) (sep : SepSet V) :
+    (orientVStructures G sep).edges ⊆ G.edges := by
+  unfold orientVStructures
+  apply foldl_edges_subset
+  intro G₁ b
+  dsimp only
+  apply foldl_edges_subset
+  intro G₂ a
+  apply foldl_edges_subset
+  intro G₃ c
+  split
+  · exact (orient_edges_subset _ _ _).trans (orient_edges_subset _ _ _)
+  · exact Finset.Subset.refl _
+
+theorem orientVStructures_adj_of_adj {G : CPDAG V} {sep : SepSet V} {a b : V}
+    (h : (orientVStructures G sep).Adj a b) : G.Adj a b := by
+  rcases h with h | h
+  · exact Or.inl (orientVStructures_edges_subset G sep h)
+  · exact Or.inr (orientVStructures_edges_subset G sep h)
+
 /-! ### The PC algorithm -/
 
 /-- The PC algorithm of Spirtes, Glymour, and Scheines (2001).
@@ -265,6 +550,19 @@ def run (vertices : List V) (ci : CIOracle V) : CPDAG V :=
   let (G₁, sep) := skeletonPhase ci vertices.length (CPDAG.complete vertices)
   let G₂ := orientVStructures G₁ sep
   propagate G₂
+
+/-- **Architectural skeleton invariance.** Every adjacency in the output
+of `PC.run` was already present at the end of the skeleton phase: phase 2
+can only *remove* adjacencies (via `orientVStructures_adj_of_adj`), and
+phase 3 preserves them (via `propagate_adj_iff`). The reverse implication
+does not hold in general — phase 2 can drop an adjacency under an
+inconsistent oracle. -/
+theorem run_adj_skeletonPhase (vs : List V) (ci : CIOracle V) {a b : V}
+    (hab : a ≠ b) (h : (run vs ci).Adj a b) :
+    (skeletonPhase ci vs.length (CPDAG.complete vs)).1.Adj a b := by
+  unfold run at h
+  rw [propagate_adj_iff _ hab] at h
+  exact orientVStructures_adj_of_adj h
 
 end PC
 
